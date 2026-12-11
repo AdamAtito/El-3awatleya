@@ -30,17 +30,35 @@ SEGMENTATION_MODEL_PATH = Path(__file__).resolve().parent / "models" / "candidat
 MATCHER_MODEL_PATH = Path(__file__).resolve().parent / "models" / "cv_job_matcher_model.joblib"
 PROFILES_CSV_PATH = Path(__file__).resolve().parent / "models" / "cluster_profiles.csv"
 SKILL_RULES_MODEL_PATH = Path(__file__).resolve().parent / "models" / "skill_cooccurrence_model.joblib"
+SALARY_MODEL_PATH = Path(__file__).resolve().parent / "models" / "salary_model.joblib"
+HIRING_MATCH_MODEL_PATH = Path(__file__).resolve().parent / "models" / "hiring_match_model.joblib"
 
 if str(FAKE_JOB_DIR) not in sys.path:
     sys.path.insert(0, str(FAKE_JOB_DIR))
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from predict import load_model_components as load_fake_job_components, predict_job as raw_predict_job
+import salary_utils
 
 _SKILL_RULES_BUNDLE = None
+_SALARY_BUNDLE = None
 _FAKE_JOB_COMPONENTS = None
 _SEGMENTATION_BUNDLE = None
 _MATCHER_BUNDLE = None
+_HIRING_MATCH_BUNDLE = None
 _CRAWL_CACHE: dict[str, dict] = {}
+
+
+def get_hiring_match_bundle():
+    global _HIRING_MATCH_BUNDLE
+    if _HIRING_MATCH_BUNDLE is None:
+        if not HIRING_MATCH_MODEL_PATH.exists():
+            raise FileNotFoundError(
+                f"Hiring Match model not found at {HIRING_MATCH_MODEL_PATH}. Run ml/train_hiring_match.py first."
+            )
+        _HIRING_MATCH_BUNDLE = joblib.load(HIRING_MATCH_MODEL_PATH)
+    return _HIRING_MATCH_BUNDLE
 
 
 def get_matcher_bundle():
@@ -81,6 +99,17 @@ def get_skill_rules_bundle():
             )
         _SKILL_RULES_BUNDLE = joblib.load(SKILL_RULES_MODEL_PATH)
     return _SKILL_RULES_BUNDLE
+
+
+def get_salary_bundle():
+    global _SALARY_BUNDLE
+    if _SALARY_BUNDLE is None:
+        if not SALARY_MODEL_PATH.exists():
+            raise FileNotFoundError(
+                f"Salary estimator model not found at {SALARY_MODEL_PATH}."
+            )
+        _SALARY_BUNDLE = joblib.load(SALARY_MODEL_PATH)
+    return _SALARY_BUNDLE
 
 
 def extract_cv_text(cv_file_path: str | None) -> str:
@@ -146,7 +175,6 @@ def validate_cv_document(cv_file_path: str | None, require_ats: bool = False) ->
             "success": True,
             "is_valid_cv": False,
             "ats_friendly": False,
-            "ats_score": 0,
             "reason": "لم يتم العثور على ملف السيرة الذاتية.",
             "checks": [],
         }
@@ -164,20 +192,18 @@ def validate_cv_document(cv_file_path: str | None, require_ats: bool = False) ->
                 "success": True,
                 "is_valid_cv": False,
                 "ats_friendly": False,
-                "ats_score": 25,
                 "reason": "صيغة .doc القديمة غير متوافقة مع أنظمة الـ ATS الحديثة. يرجى حفظ السيرة الذاتية بصيغة PDF أو DOCX.",
                 "checks": [
-                    {"label": "صيغة الملف متوافقة مع ATS (PDF / DOCX)", "passed": False, "points": 0},
+                    {"label": "صيغة الملف متوافقة مع ATS (PDF / DOCX)", "passed": False},
                 ],
             }
         return {
             "success": True,
             "is_valid_cv": True,
             "ats_friendly": False,
-            "ats_score": 35,
             "reason": "يُفضّل رفع السيرة الذاتية بصيغة PDF أو DOCX لضمان قراءتها عبر أنظمة الـ ATS.",
             "checks": [
-                {"label": "صيغة الملف متوافقة مع ATS (PDF / DOCX)", "passed": False, "points": 0},
+                {"label": "صيغة الملف متوافقة مع ATS (PDF / DOCX)", "passed": False},
             ],
         }
 
@@ -192,12 +218,11 @@ def validate_cv_document(cv_file_path: str | None, require_ats: bool = False) ->
             "success": True,
             "is_valid_cv": False,
             "ats_friendly": False,
-            "ats_score": 0,
             "word_count": word_count,
             "pages": pages,
             "reason": "تم رفض الملف: السيرة الذاتية فارغة أو عبارة عن صورة ممسوحة ضوئياً (Scanned) لا تحتوي على نص قابل للقراءة عبر أنظمة الـ ATS.",
             "checks": [
-                {"label": "نص رقمي قابل للقراءة (Selectable Text)", "passed": False, "points": 0},
+                {"label": "نص رقمي قابل للقراءة (Selectable Text)", "passed": False},
             ],
         }
 
@@ -239,89 +264,97 @@ def validate_cv_document(cv_file_path: str | None, require_ats: bool = False) ->
             "success": True,
             "is_valid_cv": False,
             "ats_friendly": False,
-            "ats_score": 15,
             "word_count": word_count,
             "pages": pages,
             "reason": "تم رفض الملف: المستند المرفوع لا يبدو كسيرة ذاتية (CV) حقيقية — لم يتم رصد الأقسام الأساسية مثل (المهارات، التعليم، الخبرات/المشاريع، وبيانات التواصل).",
             "checks": [
-                {"label": "نص رقمي قابل للقراءة", "passed": True, "points": 15},
-                {"label": "وجود بريد إلكتروني (Email)", "passed": has_email, "points": 0},
-                {"label": "وجود قسم المهارات (Skills)", "passed": has_skills, "points": 0},
-                {"label": "وجود الخبرات أو المشاريع (Experience / Projects)", "passed": has_experience, "points": 0},
-                {"label": "وجود المؤهل التعليمي (Education)", "passed": has_education, "points": 0},
+                {"label": "نص رقمي قابل للقراءة", "passed": True},
+                {"label": "وجود بريد إلكتروني (Email)", "passed": has_email},
+                {"label": "وجود قسم المهارات (Skills)", "passed": has_skills},
+                {"label": "وجود الخبرات أو المشاريع (Experience / Projects)", "passed": has_experience},
+                {"label": "وجود المؤهل التعليمي (Education)", "passed": has_education},
             ],
         }
 
-    # 3. Strict 7-Point Real-World ATS Rubric (Total = 100 Points)
-    # 3a. Encoding & Reading Order Sanity (no broken PUA font icons / CID errors / severe 2-col fragmentation)
-    pua_or_cid = len(re.findall(r"[\ue000-\uf8ff]|cid:\d+", lower))
-    non_empty_lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    # 3. General Real-World ATS Pass/Fail Checks (handles Word/Docs/LaTeX bullets & layouts cleanly)
+    # Normalize Microsoft Word Symbol/Wingdings PUA bullets (\uf020-\uf0ff, e.g. \uf0b7) to standard bullet
+    norm_text = re.sub(r"[\uf020-\uf0ff]", "•", text)
+    norm_lower = norm_text.lower()
+
+    broken_pua_or_cid = len(re.findall(r"[\ue000-\uefff\uf100-\uf8ff]|cid:\d+", norm_lower))
+    non_empty_lines = [ln.strip() for ln in norm_text.splitlines() if ln.strip()]
     short_lines = sum(1 for ln in non_empty_lines if len(ln.split()) <= 2)
     short_lines_ratio = (short_lines / len(non_empty_lines)) if non_empty_lines else 0.0
-    clean_text_encoding = (pua_or_cid <= 2) and (short_lines_ratio < 0.65)
+    clean_text_encoding = (broken_pua_or_cid <= 6) and (short_lines_ratio < 0.78)
 
-    # 3b. Layout Simplicity (avoid graphic-heavy Canva PDFs or table-based DOCX layouts)
-    clean_layout = (images_count <= 2) and (tables_count <= 1)
+    # Allow subtle profile photo / header icons or clean layout tables without over-rejecting real resumes
+    clean_layout = (images_count <= 4) and (tables_count <= 2)
 
-    # 3c. Explicit Standalone Section Headers (headers on dedicated lines/headings, not buried in prose)
     header_pattern = re.compile(
-        r"^(?:[•\-\*]?\s*)(?:professional\s+summary|summary|objective|profile|about\s+me|"
-        r"skills|technical\s+skills|core\s+competencies|technologies|"
-        r"experience|work\s+experience|employment|projects?|relevant\s+projects|"
-        r"education|academic\s+background|certifications?|courses|languages|"
-        r"المهارات|الخبرات|المشاريع|التعليم|المؤهل|الشهادات|الملخص)\b",
+        r"^(?:[•\-\*▪●‣]?\s*)(?:professional\s+summary|career\s+summary|summary|objective|career\s+objective|profile|about\s+me|"
+        r"skills|technical\s+skills|core\s+competencies|key\s+skills|technologies|tools|"
+        r"experience|work\s+experience|professional\s+experience|employment|internships?|projects?|relevant\s+projects|academic\s+projects|"
+        r"education|academic\s+background|qualifications|certifications?|certificates|courses|training|languages|"
+        r"extracurricular\s+activities|activities|volunteering|volunteer\s+experience|awards|honors|publications|"
+        r"المهارات|الخبرات|المشاريع|التعليم|المؤهل|الشهادات|الدورات|اللغات|الملخص|نبذة)\b",
         re.IGNORECASE,
     )
-    standalone_headers = sum(1 for ln in non_empty_lines if len(ln) <= 45 and header_pattern.match(ln))
-    has_clear_headers = (standalone_headers >= 2) or (has_skills and has_experience and has_education)
+    standalone_headers = sum(1 for ln in non_empty_lines if len(ln) <= 55 and header_pattern.match(ln))
+    has_clear_headers = (standalone_headers >= 2) or (has_skills and (has_experience or has_education))
 
-    # 3d. Complete Contact Details (Email + Phone + LinkedIn/GitHub/Portfolio)
-    has_complete_contact = has_email and has_phone and has_prof_link
+    # Email + at least Phone OR LinkedIn/GitHub/Portfolio is standard ATS contact completeness
+    has_complete_contact = has_email and has_phone_or_link
 
-    # 3e. Chronological Dates (parseable years or Present/Current)
-    has_dates = bool(re.search(r"\b(19|20)\d{2}\b|\b(present|current|expected|حتى الآن|حالياً)\b", lower))
+    year_hits = re.findall(r"\b(?:19|20)\d{2}\b|\b(?:present|current|expected|حتى الآن|حالياً)\b", norm_lower)
+    has_dates = len(year_hits) >= 1
 
-    # 3f. Bullets & Quantified Impact Metrics
-    has_bullets = bool(re.search(r"(^|\n)\s*[•\-\*▪●]|(\u2022|•)", text))
-    has_metrics = bool(re.search(r"(\d+%|\d+\s*\+|gpa\s*:?\s*\d)", lower))
-    has_metrics_or_bullets = has_bullets and has_metrics
+    bullet_hits = re.findall(r"(?:^|\n)\s*[•\-\*▪●‣–]|(?:\u2022|•)", norm_text)
+    metric_hits = re.findall(r"(?:\d+\s*%|\+\s*\d+|\d+\s*\+|\b\d+\s*(?:hrs?|hours?|users?|projects?|tables?|clients?|products?|mechanics?)\b|gpa\s*:?\s*\d)", norm_lower)
+    action_hits = re.findall(
+        r"\b(built|developed|designed|implemented|optimized|reduced|increased|led|managed|deployed|architected|automated|engineered|created|contributed|applied|analyzed|maintained|improved|collaborated|assisted)\b",
+        norm_lower,
+    )
+    has_metrics_or_bullets = (
+        (len(bullet_hits) >= 2 and (len(action_hits) >= 2 or len(metric_hits) >= 1))
+        or (len(action_hits) >= 3 and len(metric_hits) >= 1)
+    )
 
-    # 3g. Ideal ATS Word & Page Density (200-1300 words, 1-2 pages)
-    has_healthy_length = (200 <= word_count <= 1300) and (1 <= pages <= 2)
+    has_healthy_length = (150 <= word_count <= 1600) and (1 <= pages <= 3)
 
     checks = [
-        {"label": "سلامة النص والترميز من الرموز المشفرة وتداخل الأعمدة", "passed": clean_text_encoding, "points": 15},
-        {"label": f"تخطيط بسيط خالي من الجداول والرسومات المعقدة (صور: {images_count}, جداول: {tables_count})", "passed": clean_layout, "points": 15},
-        {"label": "وضوح عناوين الأقسام القياسية (Summary, Skills, Experience, Education)", "passed": has_clear_headers, "points": 20},
-        {"label": "اكتمال بيانات التواصل (Email + Phone + LinkedIn/GitHub)", "passed": has_complete_contact, "points": 15},
-        {"label": "وجود تواريخ زمنية واضحة للخبرات والتعليم", "passed": has_dates, "points": 10},
-        {"label": "تنسيق النقاط وتوثيق الإنجازات بالأرقام والنسب (% / +)", "passed": has_metrics_or_bullets, "points": 15},
-        {"label": f"الطول والكثافة المثالية للـ ATS ({word_count} كلمة · {pages} صفحة)", "passed": has_healthy_length, "points": 10},
+        {"label": "سلامة النص والترميز من الرموز المشفرة وتداخل الأعمدة", "passed": clean_text_encoding},
+        {"label": f"تخطيط بسيط خالي من الجداول والرسومات المعقدة (صور: {images_count}, جداول: {tables_count})", "passed": clean_layout},
+        {"label": "وضوح عناوين الأقسام القياسية (Summary, Skills, Experience/Projects, Education)", "passed": has_clear_headers},
+        {"label": "اكتمال بيانات التواصل (Email + Phone أو رابط مهني)", "passed": has_complete_contact},
+        {"label": "وجود تواريخ زمنية متسلسلة واضحة للخبرات والتعليم", "passed": has_dates},
+        {"label": "تنسيق النقاط وأفعال الإنجاز أو توثيق النتائج بالأرقام", "passed": has_metrics_or_bullets},
+        {"label": f"الطول والكثافة المناسبة للـ ATS ({word_count} كلمة · {pages} صفحة)", "passed": has_healthy_length},
     ]
 
-    ats_score = sum(c["points"] for c in checks if c["passed"])
-    ats_friendly = ats_score >= 70
+    passed_count = sum(1 for c in checks if c["passed"])
+    ats_friendly = clean_text_encoding and clean_layout and has_clear_headers and has_email and (passed_count >= 4)
 
     missing_labels = [c["label"] for c in checks if not c["passed"]]
     is_valid_cv = True
-    reason = "السيرة الذاتية صالحة ومتوافقة مع أنظمة الـ ATS." if ats_friendly else (
-        f"درجة توافق الـ ATS ({ats_score}%) أقل من الحد الأدنى المطلوب (70%). العناصر التي تحتاج إصلاح: " + "، ".join(missing_labels[:3])
+    reason = "السيرة الذاتية صالحة ومستوفية لمعايير أنظمة الـ ATS." if ats_friendly else (
+        "السيرة الذاتية غير مستوفية لبعض معايير الـ ATS. العناصر التي تحتاج إصلاح: " + "، ".join(missing_labels[:3])
     )
 
     if require_ats and not ats_friendly:
         is_valid_cv = False
-        reason = f"تم رفض السيرة الذاتية: حصلت على {ats_score}% فقط في فحص الـ ATS الإلزامي (المطلوب ≥ 70%). النواقص: " + "، ".join(missing_labels)
+        reason = "تم رفض السيرة الذاتية: لم تستوفِ الشروط الأساسية لأنظمة الـ ATS. النواقص: " + "، ".join(missing_labels)
 
     return {
         "success": True,
         "is_valid_cv": is_valid_cv,
         "ats_friendly": ats_friendly,
-        "ats_score": ats_score,
+        "passed_checks": passed_count,
+        "total_checks": len(checks),
         "word_count": word_count,
         "pages": pages,
         "images_count": images_count,
         "tables_count": tables_count,
-        "has_metrics": has_metrics or has_bullets,
+        "has_metrics": len(metric_hits) > 0 or len(bullet_hits) > 0,
         "reason": reason,
         "checks": checks,
     }
@@ -415,21 +448,94 @@ def predict_fake_job(payload: dict) -> dict:
 def suggest_related_skills(current_skills: list[str], top_n: int = 8) -> dict:
     """Given skills already entered, suggest commonly co-occurring skills."""
     bundle = get_skill_rules_bundle()
-    current_lower = {s.lower().strip() for s in current_skills}
+    cleaned_inputs = [str(s).strip() for s in (current_skills or []) if str(s).strip()]
+    current_lower = {s.lower() for s in cleaned_inputs}
 
     suggestions: dict[str, float] = {}
     for rule in bundle["rules"]:
         antecedents = {a.lower().strip() for a in rule["antecedents"]}
-        if antecedents.issubset(current_lower):
+        if antecedents and antecedents.issubset(current_lower):
             for c in rule["consequents"]:
                 if c.lower().strip() not in current_lower:
-                    suggestions[c] = max(suggestions.get(c, 0), rule["confidence"])
+                    suggestions[c] = max(suggestions.get(c, 0), float(rule["confidence"]))
 
     ranked = sorted(suggestions.items(), key=lambda x: x[1], reverse=True)[:top_n]
     return {
         "success": True,
-        "input_skills": current_skills,
+        "input_skills": cleaned_inputs,
         "suggested_skills": [s for s, _ in ranked],
+        "scores": {s: round(float(score), 3) for s, score in ranked},
+    }
+
+
+def estimate_salary(payload: dict) -> dict:
+    """Estimate annual & monthly USD salary range using LightGBM Salary Estimator."""
+    job_title = str(payload.get("job_title") or payload.get("title") or "").strip()
+    if len(job_title) < 2:
+        return {"success": False, "error": "يرجى إدخال المسمى الوظيفي أولاً لتقدير الراتب."}
+
+    raw_skills = payload.get("skills")
+    if isinstance(raw_skills, str):
+        skills = [s.strip() for s in re.split(r"[,;\n•|]+", raw_skills) if s.strip()]
+    elif isinstance(raw_skills, list):
+        skills = [str(s).strip() for s in raw_skills if str(s).strip()]
+    else:
+        skills = []
+
+    raw_exp = str(payload.get("experience_level") or "").strip().lower() or None
+    raw_job_type = str(payload.get("job_type") or "").strip().lower()
+    work_model = payload.get("work_model")
+    if not work_model and raw_job_type == "remote":
+        work_model = "remote"
+    employment_type = payload.get("employment_type") or ("Part-time" if raw_job_type == "part-time" else "Full-time")
+    years_exp = payload.get("years_experience")
+    try:
+        years_exp = int(years_exp) if years_exp is not None and str(years_exp).strip() != "" else None
+    except (ValueError, TypeError):
+        years_exp = None
+
+    bundle = get_salary_bundle()
+    res = salary_utils.predict_salary(
+        bundle=bundle,
+        job_title=job_title,
+        skills=skills or None,
+        experience_level=raw_exp,
+        years_experience=years_exp,
+        education=(str(payload.get("education")).strip() if payload.get("education") else None),
+        state=(str(payload.get("state")).strip() if payload.get("state") else None),
+        country=(str(payload.get("country") or "United States").strip()),
+        work_model=work_model,
+        employment_type=employment_type,
+    )
+    annual_usd = float(res["estimated_annual_salary_usd"])
+    low_usd = float(res["range_low_usd"])
+    high_usd = float(res["range_high_usd"])
+
+    # Calibrate LightGBM US benchmark output to realistic local Egyptian EGP monthly market salaries
+    is_internship = (raw_job_type == "internship") or bool(re.search(r"\b(intern|internship|trainee)\b", job_title.lower()))
+    local_factor = 1.45 if is_internship else 3.0
+
+    def _round_egp_500(val: float) -> int:
+        return int(max(3000, round(val / 500.0) * 500))
+
+    monthly_egp = _round_egp_500((annual_usd / 12.0) * local_factor)
+    low_monthly_egp = _round_egp_500((low_usd / 12.0) * local_factor)
+    high_monthly_egp = _round_egp_500((high_usd / 12.0) * local_factor)
+
+    return {
+        "success": True,
+        "job_title": job_title,
+        "market": "Egypt (EGP)",
+        "currency": "EGP",
+        "estimated_monthly_egp": monthly_egp,
+        "estimated_annual_egp": monthly_egp * 12,
+        "range_low_monthly_egp": low_monthly_egp,
+        "range_high_monthly_egp": high_monthly_egp,
+        "estimated_annual_salary_usd": annual_usd,
+        "estimated_monthly_usd": round(annual_usd / 12.0, -1),
+        "range_low_usd": low_usd,
+        "range_high_usd": high_usd,
+        "estimated_hourly_usd": float(res["estimated_hourly_usd"]),
     }
 
 def predict_candidate_segment(
@@ -961,15 +1067,15 @@ def evaluate_and_enhance_cv(
         tech_prob = sum(float(proba[classes.index(c)]) for c in tech_cats if c in classes)
         domain_fit = max(domain_fit, min(1.0, tech_prob * 1.15))
 
-    # 3. Calibrated 0-100 Match Score (fair baseline + ATS + metrics bonus)
+    # 3. Calibrated 0-100 Match Score (fair baseline + ATS structural readiness + metrics bonus)
     metrics_bonus = 8.0 if ats_report.get("has_metrics") else 0.0
     semantic_score = min(100.0, (cos_sim * 250.0) + (domain_fit * 55.0) + metrics_bonus)
-    ats_score = float(ats_report.get("ats_score", 70))
-    overall_score = int(round(max(15.0, min(97.0, (0.65 * skill_avg) + (0.20 * semantic_score) + (0.15 * ats_score)))))
+    ats_ratio_pct = 100.0 * (float(ats_report.get("passed_checks", 5)) / max(1.0, float(ats_report.get("total_checks", 7))))
+    overall_score = int(round(max(15.0, min(97.0, (0.65 * skill_avg) + (0.20 * semantic_score) + (0.15 * ats_ratio_pct)))))
 
     if overall_score >= 80:
         verdict = "excellent"
-        summary = f"ممتاز! سيرتك الذاتية متوافقة بنسبة {overall_score}% مع وظيفة {clean_role}. تم رصد {len(matched_skills)} من أصل {len(target_skills)} مهارة مطلوبة وتوافق ATS بنسبة {int(ats_score)}%."
+        summary = f"ممتاز! سيرتك الذاتية متوافقة بنسبة {overall_score}% مع وظيفة {clean_role}. تم رصد {len(matched_skills)} من أصل {len(target_skills)} مهارة مطلوبة والسيرة الذاتية متوافقة مع أنظمة الـ ATS."
     elif overall_score >= 55:
         verdict = "good"
         missing_preview = "، ".join(missing_skills[:3]) if missing_skills else "تعزيز أمثلة الخبرات بالأرقام"
@@ -1020,7 +1126,7 @@ def evaluate_and_enhance_cv(
     if low_ats:
         enhancements.append({
             "category": "توافق أنظمة الـ ATS",
-            "suggestion": f"نسبة توافق الـ ATS الحالية {int(ats_score)}%. لتحسين وصول الـ CV لمسؤول التوظيف استكمل: " + "، ".join(low_ats) + ".",
+            "suggestion": "لتحسين قبول الـ CV في أنظمة الـ ATS ولدى مسؤول التوظيف استكمل العناصر التالية: " + "، ".join(low_ats) + ".",
             "priority": "high",
         })
 
@@ -1047,7 +1153,7 @@ def evaluate_and_enhance_cv(
     if user_message and user_message.strip():
         enhancements.append({
             "category": "بخصوص سؤالك وملاحظتك المخصصة",
-            "suggestion": f"بناءً على طلبك (\"{user_message.strip()}\") لوظيفة {clean_role}: ركز أولاً على سد فجوة ({', '.join(missing_skills[:3]) if missing_skills else 'الإنجازات الرقمية'})، وحافظ على توافق الـ CV مع الـ ATS ({int(ats_score)}%).",
+            "suggestion": f"بناءً على طلبك (\"{user_message.strip()}\") لوظيفة {clean_role}: ركز أولاً على سد فجوة ({', '.join(missing_skills[:3]) if missing_skills else 'الإنجازات الرقمية'})، وحافظ على استيفاء السيرة الذاتية لمعايير الـ ATS.",
             "priority": "low",
         })
 
@@ -1069,4 +1175,172 @@ def evaluate_and_enhance_cv(
         "enhancements": enhancements,
         "ats_report": ats_report,
         "crawler_info": crawl_info,
+    }
+
+
+def _extract_years_of_experience(text: str, fallback: int = 0) -> float:
+    if text:
+        matches = re.findall(
+            r"(\d{1,2})\s*\+?\s*(?:years?|yrs?|سنة|سنوات)\s*(?:of\s*)?(?:experience|exp|خبرة)?",
+            text.lower(),
+        )
+        nums = [int(m) for m in matches if 0 <= int(m) <= 40]
+        if nums:
+            return float(max(nums))
+    return float(max(0, int(fallback or 0)))
+
+
+def _map_experience_level_to_years(exp_level: str, requirements: str = "", description: str = "") -> float:
+    combined = f"{requirements} {description}"
+    explicit = re.findall(r"(\d{1,2})\s*\+?\s*(?:years?|yrs?)", combined.lower())
+    if explicit:
+        nums = [int(x) for x in explicit if 0 <= int(x) <= 25]
+        if nums:
+            return float(min(nums))
+    mapping = {
+        "entry": 1.0,
+        "mid": 3.0,
+        "senior": 6.0,
+        "lead": 8.0,
+    }
+    return mapping.get((exp_level or "").strip().lower(), 2.0)
+
+
+def rank_applicants_for_job(job_info: dict, applicants: list[dict]) -> dict:
+    """
+    Batch-score and rank applicant CVs for ONE specific job using
+    ml/models/hiring_match_model.joblib (RandomForest predict_proba * 100).
+    """
+    bundle = get_hiring_match_bundle()
+    pipeline = bundle["pipeline"]
+    domain_clf = bundle["domain_classifier"]
+    exp_bounds = bundle.get("exp_bounds", {})
+
+    title = str(job_info.get("title") or "").strip()
+    desc = _strip_html(str(job_info.get("description") or ""))
+    reqs = _strip_html(str(job_info.get("requirements") or ""))
+    skills_raw = str(job_info.get("skills") or "")
+    exp_level = str(job_info.get("experience_level") or "mid")
+
+    job_skills, _ = _parse_job_skills_list(skills_raw, reqs, desc, title)
+    years_required = _map_experience_level_to_years(exp_level, reqs, desc)
+
+    job_text = f"{title} {skills_raw} {reqs} {desc}".strip()
+    job_category = str(domain_clf.predict([job_text])[0]) if job_text else "INFORMATION-TECHNOLOGY"
+
+    results = []
+    batch_rows = []
+    batch_indices = []
+
+    for app_item in applicants or []:
+        app_id = app_item.get("application_id")
+        cv_path = str(app_item.get("cv_file_path") or "").strip()
+        fallback_exp = app_item.get("years_of_exp") or 0
+
+        if not cv_path or not Path(cv_path).exists():
+            results.append({
+                "application_id": app_id,
+                "match_score": 0.0,
+                "skills_match_pct": 0,
+                "matched_skills": [],
+                "missing_skills": job_skills[:6],
+                "years_experience": int(fallback_exp or 0),
+                "experience_gap": int(fallback_exp or 0) - int(years_required),
+                "inferred_category": "UNKNOWN",
+                "job_category": job_category,
+                "status": "missing_file",
+            })
+            continue
+
+        cv_text, _ = extract_cv_text_with_meta(cv_path)
+        if not cv_text or len(cv_text.strip()) < 20:
+            results.append({
+                "application_id": app_id,
+                "match_score": 0.0,
+                "skills_match_pct": 0,
+                "matched_skills": [],
+                "missing_skills": job_skills[:6],
+                "years_experience": int(fallback_exp or 0),
+                "experience_gap": int(fallback_exp or 0) - int(years_required),
+                "inferred_category": "UNKNOWN",
+                "job_category": job_category,
+                "status": "unreadable_cv",
+            })
+            continue
+
+        cv_lower = cv_text.lower()
+        matched_skills = []
+        missing_skills = []
+        matched_hits_weighted = 0.0
+
+        for sk in job_skills:
+            hits = _count_skill_hits(sk, cv_lower)
+            if hits >= 1:
+                matched_skills.append(sk)
+                matched_hits_weighted += 1.0
+            else:
+                matched_lower = {m.lower().strip() for m in matched_skills}
+                if _has_covered_alternative(sk, matched_lower):
+                    matched_skills.append(sk)
+                    matched_hits_weighted += 0.75
+                else:
+                    missing_skills.append(sk)
+
+        skills_ratio = float(matched_hits_weighted / len(job_skills)) if job_skills else 0.0
+        years_exp = _extract_years_of_experience(cv_text, fallback=int(fallback_exp or 0))
+        exp_gap = years_exp - years_required
+        inferred_cat = str(domain_clf.predict([cv_text[:2000]])[0])
+        cat_match = 1 if inferred_cat == job_category else 0
+
+        # Apply exact IQR clipping bounds from training
+        def _clip(col_name: str, val: float) -> float:
+            if col_name in exp_bounds:
+                lo, hi = exp_bounds[col_name]
+                return float(min(max(val, lo), hi))
+            return float(val)
+
+        batch_rows.append({
+            "inferred_category": inferred_cat,
+            "category": job_category,
+            "years_experience": _clip("years_experience", years_exp),
+            "years_required": _clip("years_required", years_required),
+            "skills_match_ratio": skills_ratio,
+            "experience_gap": _clip("experience_gap", exp_gap),
+            "category_match": cat_match,
+        })
+        batch_indices.append(len(results))
+        results.append({
+            "application_id": app_id,
+            "match_score": 0.0,
+            "skills_match_pct": int(round(skills_ratio * 100)),
+            "matched_skills": matched_skills,
+            "missing_skills": missing_skills[:6],
+            "years_experience": int(round(years_exp)),
+            "experience_gap": int(round(exp_gap)),
+            "inferred_category": inferred_cat,
+            "job_category": job_category,
+            "status": "scored",
+        })
+
+    if batch_rows:
+        df_batch = pd.DataFrame(batch_rows)
+        probs = pipeline.predict_proba(df_batch)[:, 1]
+        for idx, prob in zip(batch_indices, probs):
+            # Combine calibrated RF match probability with actual skill coverage for crisp 0-100 ranking
+            rf_pct = float(prob) * 100.0
+            sk_pct = float(results[idx]["skills_match_pct"])
+            blended_score = round(min(99.0, max(1.0, (0.65 * rf_pct) + (0.35 * sk_pct))), 1)
+            results[idx]["match_score"] = blended_score
+            results[idx]["rf_probability"] = round(rf_pct, 1)
+
+    results.sort(key=lambda r: (r["match_score"], r["skills_match_pct"], r["years_experience"]), reverse=True)
+    for rank_idx, item in enumerate(results, start=1):
+        item["rank"] = rank_idx
+
+    return {
+        "success": True,
+        "job_category": job_category,
+        "years_required": int(round(years_required)),
+        "job_skills": job_skills,
+        "ranked_applicants": results,
     }

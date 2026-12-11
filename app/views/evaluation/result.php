@@ -5,14 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="العواطلية - نتيجة تقييم سيرتك الذاتية">
     <title>العواطلية - نتيجة التقييم</title>
-    <link rel="stylesheet" href="/public/css/style.css">
+    <link rel="stylesheet" href="/public/css/style.css?v=<?= filemtime(__DIR__ . '/../../../public/css/style.css') ?>">
 </head>
 <body>
 
 <div class="app-layout">
 
     <!-- Navbar -->
-    <nav class="navbar">
+    <nav class="navbar no-print">
         <a href="/dashboard" class="navbar-brand">
             <img src="/public/images/logo.jpg" alt="العواطلية">
             <span>العواطلية</span>
@@ -54,6 +54,15 @@
                     $verdictText = 'تحتاج إلى تطوير وإضافة المزيد من المهارات';
                 }
                 ?>
+                <!-- Print Brand Header -->
+                <div class="print-only print-report-header">
+                    <div style="display: flex; align-items: center; gap: 10px;">
+                        <img src="/public/images/logo.jpg" alt="العواطلية" style="width: 28px; height: 28px; border-radius: 6px; object-fit: cover;">
+                        <strong>العواطلية — تقرير تقييم السيرة الذاتية</strong>
+                    </div>
+                    <span><?= date('Y-m-d') ?></span>
+                </div>
+
                 <!-- Score Header -->
                 <div class="eval-header">
                     <div class="eval-score <?= $scoreClass ?>" id="scoreCircle">
@@ -84,9 +93,8 @@
 
                 <div class="dashboard-grid">
 
-                    <?php if (!empty($atsReport) && isset($atsReport['ats_score'])): ?>
+                    <?php if (!empty($atsReport) && isset($atsReport['ats_friendly'])): ?>
                         <?php
-                            $atsScore = (int)($atsReport['ats_score'] ?? 0);
                             $isAtsOk = !empty($atsReport['ats_friendly']);
                         ?>
                         <div class="card card-full" style="border: 1.5px solid <?= $isAtsOk ? 'rgba(16, 185, 129, 0.4)' : 'rgba(245, 158, 11, 0.4)' ?>; background: <?= $isAtsOk ? 'rgba(16, 185, 129, 0.05)' : 'rgba(245, 158, 11, 0.05)' ?>;">
@@ -100,8 +108,8 @@
                                         <?php endif; ?>
                                     </p>
                                 </div>
-                                <span class="badge" style="background: <?= $isAtsOk ? '#10b981' : '#f59e0b' ?>; color: #111; font-weight: 800; padding: 6px 14px; border-radius: 20px; font-size: 0.95rem;">
-                                    <?= $isAtsOk ? '✅ ATS Friendly' : '⚠️ يحتاج تحسين ATS' ?> · <?= $atsScore ?>%
+                                <span class="badge" style="background: <?= $isAtsOk ? '#10b981' : '#f59e0b' ?>; color: #111; font-weight: 800; padding: 6px 14px; border-radius: 20px; font-size: 0.92rem;">
+                                    <?= $isAtsOk ? '✅ متوافقة مع الـ ATS' : '⚠️ تحتاج تحسين للـ ATS' ?>
                                 </span>
                             </div>
 
@@ -184,6 +192,26 @@
                         </ul>
                     </div>
 
+                    <!-- Complementary Skills via Skill Co-occurrence AI -->
+                    <?php if (!empty($relatedSkills)): ?>
+                        <div class="card card-full" style="border: 1.5px solid rgba(37, 99, 235, 0.35); background: rgba(37, 99, 235, 0.05);">
+                            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px;">
+                                <div>
+                                    <h2 class="card-title" style="margin: 0;">🔗 مهارات مكملة مقترحة (AI Skill Co-occurrence)</h2>
+                                    <p class="card-desc" style="margin: 4px 0 0;">مهارات غالباً ما يطلبها سوق العمل جنباً إلى جنب مع مهاراتك الحالية — إضافتها تقوي فرص قبولك:</p>
+                                </div>
+                                <span class="tag tag-sm" style="background: rgba(37, 99, 235, 0.14); color: #2563eb; border: 1px solid rgba(37, 99, 235, 0.3);">Association Rules</span>
+                            </div>
+                            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                                <?php foreach ($relatedSkills as $relSk): ?>
+                                    <span class="skill-tag" style="background: rgba(37, 99, 235, 0.12); color: var(--text); border: 1px solid rgba(37, 99, 235, 0.3); padding: 6px 12px; border-radius: 16px; font-weight: 600;">
+                                        + <?= htmlspecialchars($relSk) ?>
+                                    </span>
+                                <?php endforeach; ?>
+                            </div>
+                        </div>
+                    <?php endif; ?>
+
                     <!-- Recommended Courses -->
                     <?php if (!empty($courses)): ?>
                         <div class="card card-full courses-section" id="coursesSection">
@@ -220,13 +248,13 @@
                     <?php endif; ?>
 
                     <!-- Action Buttons -->
-                    <div class="card card-full" style="text-align: center; padding: 24px;">
+                    <div class="card card-full no-print" style="text-align: center; padding: 24px;">
                         <p style="font-size: 0.9rem; color: var(--text-secondary); margin-bottom: 16px;">
                             عاوز تجرب تاني بعد ما تحسّن الـ CV؟
                         </p>
                         <div style="display: flex; gap: 12px; justify-content: center; flex-wrap: wrap;">
                             <a href="/dashboard" class="btn btn-primary">ارفع CV جديد</a>
-                            <a href="/enhancements" class="btn btn-outline">اطلب تحسينات</a>
+                            <a href="/cv-builder" class="btn btn-outline">اعمل / عدّل الـ CV</a>
                             <button class="btn btn-outline" onclick="window.print();">اطبع النتيجة</button>
                         </div>
                     </div>

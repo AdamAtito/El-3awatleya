@@ -32,7 +32,10 @@ $router->get('/jobs', [JobController::class, 'index']);
 $router->get('/jobs/apply', [JobController::class, 'showApply']);
 $router->post('/jobs/apply', [JobController::class, 'apply']);
 $router->get('/my-applications', [UserController::class, 'applications']);
-$router->get('/enhancements', [UserController::class, 'enhancements']);
+$router->get('/cv-builder', [UserController::class, 'cvBuilder']);
+$router->post('/cv-builder/parse', [UserController::class, 'parseCvForBuilder']);
+$router->post('/cv-builder/generate', [UserController::class, 'generateCvBuilder']);
+$router->get('/enhancements', [UserController::class, 'cvBuilder']);
 $router->post('/enhancements', [UserController::class, 'requestEnhancement']);
 $router->get('/settings', [UserController::class, 'settings']);
 $router->post('/settings/profile', [UserController::class, 'updateProfile']);
@@ -46,6 +49,12 @@ $router->post('/evaluation', [EvaluationController::class, 'evaluate']);
 $router->post('/dashboard/segment', [UserController::class, 'refreshMarketSegment']);
 
 // ===========================
+// Shared AI / ML Utility Routes
+// ===========================
+$router->post('/ml/suggest-skills', [JobController::class, 'suggestSkillsAjax']);
+$router->post('/ml/estimate-salary', [JobController::class, 'estimateSalaryAjax']);
+
+// ===========================
 // Employer Routes
 // ===========================
 $router->get('/employer/dashboard', [EmployerController::class, 'dashboard']);
@@ -55,6 +64,7 @@ $router->get('/employer/jobs/edit', [EmployerController::class, 'showEditJob']);
 $router->post('/employer/jobs/edit', [EmployerController::class, 'editJob']);
 $router->post('/employer/jobs/toggle', [EmployerController::class, 'toggleJob']);
 $router->get('/employer/applicants', [EmployerController::class, 'applicants']);
+$router->post('/employer/applicants/rank', [EmployerController::class, 'rankApplicants']);
 $router->post('/employer/applicants/status', [EmployerController::class, 'updateApplicationStatus']);
 $router->post('/employer/applicants/bulk-interview', [EmployerController::class, 'bulkScheduleInterview']);
 $router->get('/employer/interview', [EmployerController::class, 'showInterview']);

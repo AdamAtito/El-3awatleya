@@ -4,6 +4,9 @@
  * Connects PHP backend to the Python ML models:
  *   1. Fake Job & Scam Detection (LinearSVC)
  *   2. Candidate Market Segmentation (TF-IDF + SVD + K-Means)
+ *   3. CV-to-Job Matcher & Enhancer (+ ATS Validator)
+ *   4. Skill Co-occurrence Mining (Association Rules)
+ *   5. Salary Estimator (LightGBM)
  * Uses FastAPI microservice (FASTAPI_URL) with automatic Python CLI fallback.
  */
 
@@ -16,7 +19,7 @@ class MLService
      */
     public static function ensureSchema()
     {
-        if (self::$schemaChecked || !empty($_SESSION['_ml_schema_ready'])) {
+        if (self::$schemaChecked || !empty($_SESSION['_ml_schema_v2_ready'])) {
             return;
         }
         self::$schemaChecked = true;
@@ -31,8 +34,12 @@ class MLService
                 IF COL_LENGTH('UserProfiles', 'MLSegmentID') IS NULL
                 ALTER TABLE UserProfiles ADD MLSegmentID INT NULL, MLSegmentName NVARCHAR(150) NULL, MLSegmentDesc NVARCHAR(500) NULL, MLSegmentedAt DATETIME2 NULL;
             ");
+            $db->exec("
+                IF COL_LENGTH('JobApplications', 'MLMatchScore') IS NULL
+                ALTER TABLE JobApplications ADD MLMatchScore FLOAT NULL, MLSkillsMatchPct INT NULL, MLMatchDetails NVARCHAR(1000) NULL, MLRankedAt DATETIME2 NULL;
+            ");
             if (session_status() === PHP_SESSION_ACTIVE) {
-                $_SESSION['_ml_schema_ready'] = true;
+                $_SESSION['_ml_schema_v2_ready'] = true;
             }
         } catch (\Throwable $e) {
             error_log('MLService schema check warning: ' . $e->getMessage());
@@ -234,7 +241,6 @@ class MLService
                 'success' => true,
                 'is_valid_cv' => false,
                 'ats_friendly' => false,
-                'ats_score' => 0,
                 'reason' => 'تم رفض الملف: الملف تالف أو فارغ تماماً.',
                 'checks' => [],
             ];
@@ -248,7 +254,6 @@ class MLService
                 'success' => true,
                 'is_valid_cv' => false,
                 'ats_friendly' => false,
-                'ats_score' => 0,
                 'reason' => 'تم رفض الملف: تعذر قراءة محتوى الملف.',
                 'checks' => [],
             ];
@@ -261,7 +266,6 @@ class MLService
                 'success' => true,
                 'is_valid_cv' => false,
                 'ats_friendly' => false,
-                'ats_score' => 0,
                 'reason' => 'تم رفض الملف: الملف لا يطابق بنية PDF حقيقية (محتوى غير صالح أو امتداد مزيف).',
                 'checks' => [['label' => 'سلامة صيغة الملف الفعلية (PDF Signature)', 'passed' => false]],
             ];
@@ -271,7 +275,6 @@ class MLService
                 'success' => true,
                 'is_valid_cv' => false,
                 'ats_friendly' => false,
-                'ats_score' => 0,
                 'reason' => 'تم رفض الملف: ملف DOCX غير سليم أو تالف.',
                 'checks' => [['label' => 'سلامة صيغة الملف الفعلية (DOCX Signature)', 'passed' => false]],
             ];
@@ -307,6 +310,101 @@ class MLService
             'is_custom_role' => !empty($params['is_custom_role']),
             'require_ats' => !empty($params['require_ats']),
         ]);
+    }
+
+    /**
+     * Parse an uploaded/existing CV file into structured builder fields.
+     */
+    public static function parseCVForBuilder($cvFilePath)
+    {
+        $resolvedPath = self::resolveProjectPath($cvFilePath);
+        if (!$resolvedPath || !file_exists($resolvedPath)) {
+            return ['success' => false, 'error' => 'لم يتم العثور على ملف السيرة الذاتية على السيرفر.'];
+        }
+        return self::callML('/cv/parse', 'parse_cv', ['cv_file_path' => $resolvedPath]);
+    }
+
+    /**
+     * Generate an ATS-friendly PDF or DOCX CV file from structured form fields.
+     */
+    public static function generateATSCV(array $cvData, $outputPath, $format = 'pdf')
+    {
+        return self::callML('/cv/generate', 'generate_cv', [
+            'data' => $cvData,
+            'output_path' => $outputPath,
+            'file_format' => ($format === 'docx') ? 'docx' : 'pdf',
+        ]);
+    }
+
+    /**
+     * Suggest related/co-occurring skills from a skill list or comma-separated string.
+     */
+    public static function suggestRelatedSkills($skillsInput, $topN = 8)
+    {
+        if (is_string($skillsInput)) {
+            $skills = preg_split('/[,;\n•|]+/u', $skillsInput);
+        } elseif (is_array($skillsInput)) {
+            $skills = $skillsInput;
+        } else {
+            $skills = [];
+        }
+
+        $cleaned = array_values(array_filter(array_map(function ($s) {
+            return trim((string) $s);
+        }, $skills), function ($s) {
+            return $s !== '';
+        }));
+
+        if (empty($cleaned)) {
+            return [
+                'success' => false,
+                'error' => 'أدخل مهارة واحدة على الأقل لاقتراح المهارات المكملة.',
+                'input_skills' => [],
+                'suggested_skills' => [],
+            ];
+        }
+
+        return self::callML('/predict/skill-suggestions', 'skill_suggestions', [
+            'current_skills' => $cleaned,
+            'top_n' => max(1, min(20, (int) $topN)),
+        ]);
+    }
+
+    /**
+     * Estimate annual and monthly USD salary range using the LightGBM Salary Estimator.
+     */
+    public static function estimateSalary(array $params)
+    {
+        $jobTitle = trim($params['job_title'] ?? $params['title'] ?? '');
+        if ($jobTitle === '') {
+            return [
+                'success' => false,
+                'error' => 'يرجى إدخال المسمى الوظيفي أولاً لتقدير الراتب.',
+            ];
+        }
+
+        $rawSkills = $params['skills'] ?? [];
+        if (is_string($rawSkills)) {
+            $skills = array_values(array_filter(array_map('trim', preg_split('/[,;\n•|]+/u', $rawSkills))));
+        } elseif (is_array($rawSkills)) {
+            $skills = array_values(array_filter(array_map('trim', $rawSkills)));
+        } else {
+            $skills = [];
+        }
+
+        $payload = [
+            'job_title' => $jobTitle,
+            'skills' => $skills,
+            'experience_level' => trim($params['experience_level'] ?? '') ?: null,
+            'years_experience' => isset($params['years_experience']) && $params['years_experience'] !== '' ? (int) $params['years_experience'] : null,
+            'education' => trim($params['education'] ?? '') ?: null,
+            'state' => trim($params['state'] ?? '') ?: null,
+            'country' => trim($params['country'] ?? '') ?: 'United States',
+            'work_model' => trim($params['work_model'] ?? '') ?: null,
+            'job_type' => trim($params['job_type'] ?? '') ?: null,
+        ];
+
+        return self::callML('/predict/salary', 'estimate_salary', $payload);
     }
 
     /**
@@ -542,12 +640,31 @@ class MLService
     }
 
     /**
+     * Batch-score and rank applicant CVs for a single job using hiring_match_model.joblib.
+     */
+    public static function rankApplicantsForJob(array $job, array $applicants)
+    {
+        $payload = [
+            'job' => [
+                'title' => $job['Title'] ?? '',
+                'description' => $job['Description'] ?? '',
+                'requirements' => $job['Requirements'] ?? '',
+                'skills' => $job['Skills'] ?? '',
+                'experience_level' => $job['ExperienceLevel'] ?? 'mid',
+            ],
+            'applicants' => $applicants,
+        ];
+
+        return self::callML('/predict/rank-applicants', 'rank_applicants', $payload, 'POST', 25);
+    }
+
+    /**
      * Call FastAPI microservice first, falling back seamlessly to CLI Python execution.
      */
-    private static function callML($endpoint, $cliTask, array $payload, $method = 'POST')
+    private static function callML($endpoint, $cliTask, array $payload, $method = 'POST', $timeoutSec = 10)
     {
         if (self::isFastApiListening(0.25)) {
-            $httpRes = self::httpRequest($endpoint, $method, $payload, 10);
+            $httpRes = self::httpRequest($endpoint, $method, $payload, $timeoutSec);
             if (is_array($httpRes) && !empty($httpRes['success'])) {
                 $httpRes['engine'] = 'fastapi';
                 return $httpRes;

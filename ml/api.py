@@ -7,6 +7,7 @@ from typing import Optional
 from fastapi import FastAPI
 from pydantic import BaseModel
 import engine
+import cv_builder
 
 app = FastAPI(title="El-3awatleya ML Service", version="1.0.0")
 
@@ -57,12 +58,44 @@ class SkillSuggestionRequest(BaseModel):
     current_skills: list[str] = []
     top_n: int = 8
 
+
+class SalaryEstimateRequest(BaseModel):
+    job_title: str = ""
+    skills: list[str] | str = []
+    experience_level: Optional[str] = None
+    years_experience: Optional[int] = None
+    education: Optional[str] = None
+    state: Optional[str] = None
+    country: str = "United States"
+    work_model: Optional[str] = None
+    job_type: Optional[str] = None
+    employment_type: Optional[str] = None
+
+
+class ParseCVRequest(BaseModel):
+    cv_file_path: str
+
+
+class GenerateCVRequest(BaseModel):
+    data: dict = {}
+    output_path: str
+    file_format: str = "pdf"
+
+
+class RankApplicantsRequest(BaseModel):
+    job: dict = {}
+    applicants: list[dict] = []
+
+
 @app.on_event("startup")
 def warm_models():
     engine.get_fake_job_components()
     engine.get_segmentation_bundle()
     engine.get_matcher_bundle()
     engine.get_skill_rules_bundle()
+    engine.get_salary_bundle()
+    engine.get_hiring_match_bundle()
+
 
 @app.get("/health")
 def health():
@@ -72,6 +105,9 @@ def health():
             "fake_job_detection_svm",
             "candidate_market_segmentation_kmeans",
             "cv_job_matcher_enhancer",
+            "skill_cooccurrence_mining",
+            "salary_estimator_lightgbm",
+            "hiring_match_ranker_rf",
         ],
     }
 
@@ -94,6 +130,21 @@ def predict_candidate_segment(req: CandidateSegmentRequest):
 @app.post("/predict/skill-suggestions")
 def predict_skill_suggestions(req: SkillSuggestionRequest):
     return engine.suggest_related_skills(req.current_skills, req.top_n)
+
+
+@app.post("/predict/salary")
+def predict_salary_endpoint(req: SalaryEstimateRequest):
+    return engine.estimate_salary(req.model_dump())
+
+
+@app.post("/cv/parse")
+def parse_cv_endpoint(req: ParseCVRequest):
+    return cv_builder.parse_cv_to_fields(req.cv_file_path)
+
+
+@app.post("/cv/generate")
+def generate_cv_endpoint(req: GenerateCVRequest):
+    return cv_builder.generate_ats_cv_file(req.data, req.output_path, req.file_format)
 
 @app.post("/validate/cv")
 def validate_cv(req: ValidateCVRequest):
@@ -120,3 +171,8 @@ def evaluate_cv_job(req: EvaluateEnhanceCVRequest):
 @app.get("/segmentation/profiles")
 def segmentation_profiles():
     return engine.get_cluster_profiles()
+
+
+@app.post("/predict/rank-applicants")
+def rank_applicants_endpoint(req: RankApplicantsRequest):
+    return engine.rank_applicants_for_job(req.job, req.applicants)

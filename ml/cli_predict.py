@@ -7,6 +7,7 @@ Reads JSON from stdin: {"task": "fake_job" | "candidate_segment" | "profiles", "
 import json
 import sys
 import engine
+import cv_builder
 
 
 def main():
@@ -41,8 +42,28 @@ def main():
                 is_custom_role=bool(payload.get("is_custom_role", False)),
                 require_ats=bool(payload.get("require_ats", False)),
             )
+        elif task == "skill_suggestions":
+            res = engine.suggest_related_skills(
+                current_skills=payload.get("current_skills", []),
+                top_n=int(payload.get("top_n", 8)),
+            )
+        elif task == "estimate_salary":
+            res = engine.estimate_salary(payload)
+        elif task == "parse_cv":
+            res = cv_builder.parse_cv_to_fields(payload.get("cv_file_path", ""))
+        elif task == "generate_cv":
+            res = cv_builder.generate_ats_cv_file(
+                data=payload.get("data", {}),
+                output_path=payload.get("output_path", ""),
+                file_format=payload.get("file_format", "pdf"),
+            )
         elif task == "profiles":
             res = engine.get_cluster_profiles()
+        elif task == "rank_applicants":
+            res = engine.rank_applicants_for_job(
+                job_info=payload.get("job", {}),
+                applicants=payload.get("applicants", []),
+            )
         else:
             res = {"success": False, "error": f"Unknown task: {task}"}
     except Exception as exc:
